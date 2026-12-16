@@ -61,3 +61,41 @@ contextBridge.exposeInMainWorld('electronAPI', {
     })
   }
 })
+
+// The web checkout updates independently. Support both the original reminder and
+// the release-notes toast introduced in 0.14 without changing the checkout.
+if (location.origin === 'http://127.0.0.1:5173' && window.top === window) {
+  window.addEventListener('DOMContentLoaded', () => {
+    const enhance = (): void => {
+      const toast = document.querySelector<HTMLElement>('.bottom-8.z-50:is(.right-8,.end-8)')
+      if (!toast || toast.querySelector('[data-pull-checkout]')) return
+      const link = toast.querySelector<HTMLAnchorElement>('a[href^="https://github.com/open-webui/open-webui/releases"]')
+      const reminder = toast.querySelector<HTMLElement>('.flex-1.font-normal')
+      const container = link?.parentElement ?? reminder
+      if (!container || (!link && !reminder?.textContent?.includes('available upstream'))) return
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.pullCheckout = ''
+      button.textContent = 'Pull & restart'
+      button.title = 'Pull main from IanDaBest/open-webui and restart the local servers'
+      button.style.cssText = 'display:block;margin-top:8px;background:#2563eb;color:white;padding:6px 12px;border-radius:8px;font-weight:600;font-size:13px'
+      button.onclick = async (event) => {
+        if (!event.isTrusted || button.disabled) return
+        button.disabled = true
+        button.textContent = 'Checking fork…'
+        try {
+          await ipcRenderer.invoke('checkout:pull')
+        } finally {
+          button.disabled = false
+          button.textContent = 'Pull & restart'
+        }
+      }
+      if (link) link.textContent = 'View upstream release'
+      container.append(button)
+    }
+    const observer = new MutationObserver(enhance)
+    observer.observe(document.body, { childList: true, subtree: true })
+    enhance()
+    window.addEventListener('unload', () => observer.disconnect(), { once: true })
+  })
+}

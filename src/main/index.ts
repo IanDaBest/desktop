@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { checkoutUpdater, legacyServers } from './checkoutUpdate'
 
 import {
   app,
@@ -126,6 +127,7 @@ app.disableDomainBlockingFor3DAPIs()
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let isQuiting = false
+let pulling = false
 
 let CONFIG: AppConfig | null = null
 
@@ -835,9 +837,76 @@ if (!gotTheLock) {
     ipcMain.handle('status:package', async () => isPackageInstalled('open-webui'))
 
     // Server
-    ipcMain.handle('server:start', () => startServerHandler())
+
+    ipcMain.handle('checkout:pull', async (event) => {
+      if (!forkRoot || process.platform !== 'win32' || pulling || isQuiting ||
+          !mainWindow || event.sender.getType() !== 'webview' ||
+          event.sender.hostWebContents !== mainWindow.webContents ||
+          event.senderFrame !== event.sender.mainFrame ||
+          new URL(event.sender.getURL()).origin !== 'http://127.0.0.1:5173') return
+      pulling = true
+      let stopped = false
+      let phase = 'Checking your fork'
+      const progress = (text: string) => {
+        phase = text
+        sendToRenderer('checkout:progress', text)
+        mainWindow?.setProgressBar(2)
+        mainWindow?.setTitle(text)
+      }
+      try {
+        const updater = checkoutUpdater(forkRoot)
+        const plan = await updater.prepare()
+        const answer = await dialog.showMessageBox(mainWindow, {
+          type: 'question', buttons: ['Cancel', 'Pull & restart'], defaultId: 0, cancelId: 0,
+          message: 'Pull Open WebUI v' + plan.version + ' from IanDaBest/open-webui?',
+          detail: 'This will stop the local WebUI servers, fast-forward main to ' + plan.target.slice(0, 9) +
+            ', install dependencies and restart WebUI. Save any drafts first.' +
+            (plan.edits.length ? '\n\nThese superseded or generated files will be backed up in a Git stash and replaced:\n' + plan.edits.join('\n') : '')
+        })
+        if (answer.response !== 1 || isQuiting) return
+        progress('Stopping WebUI…')
+        await webuiService.stop()
+        stopped = true
+        await legacyServers(forkRoot, true)
+        progress('Pulling changes…')
+        await updater.pull(plan)
+        for (;;) {
+          try {
+            await updater.dependencies(progress)
+            break
+          } catch (failure) {
+            const retry = await dialog.showMessageBox({
+              type: 'error', buttons: ['Retry installation', 'Stop'], cancelId: 1,
+              message: 'The code was pulled, but installation failed.',
+              detail: String(failure.stderr || failure.message).slice(-650)
+            })
+            if (retry.response !== 0) {
+              stopped = false
+              return
+            }
+          }
+        }
+        progress('Restarting WebUI…')
+        stopped = false
+        await startServer((status) => progress(status))
+      } catch (err) {
+        log.error(phase, err)
+        const reason = err.stderr || err.message
+        dialog.showErrorBox(phase, String(reason).slice(-650))
+        if (stopped && !isQuiting) await startServerHandler()
+      } finally {
+        pulling = false
+        mainWindow?.setProgressBar(-1)
+        sendToRenderer('checkout:progress', '')
+        mainWindow?.setTitle('Open WebUI')
+        sendToRenderer('status:install', '')
+      }
+    })
+
+    ipcMain.handle('server:start', () => pulling ? false : startServerHandler())
     ipcMain.handle('server:stop', () => stopServerHandler())
     ipcMain.handle('server:restart', async () => {
+      if (pulling) return false
       if (!(await stopServerHandler())) return false
       return startServerHandler()
     })
@@ -852,7 +921,7 @@ if (!gotTheLock) {
       attachTerminal(service, event.sender, connectionId)
     })
 
-    ipcMain.handle('server:open', () => openLocalWebUI())
+    ipcMain.handle('server:open', () => pulling ? null : openLocalWebUI())
 
     // Updater
     ipcMain.handle('updater:state', () => getUpdateState())
@@ -1095,6 +1164,7 @@ if (!gotTheLock) {
   let cleanupComplete = false
   let cleanupStarted = false
   app.on('before-quit', (event) => {
+    if (pulling) { event.preventDefault(); return }
     if (cleanupComplete) return
     event.preventDefault()
     if (cleanupStarted) return

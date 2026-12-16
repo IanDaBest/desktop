@@ -12,6 +12,7 @@
   let content: Content | undefined = $state()
   let terminalDock: TerminalDock | undefined = $state()
   let canRefresh = $state(false)
+  let checkoutProgress = $state('')
   let connecting = $state(false)
   let launchError = $state('')
   let localInstalled = $state(false)
@@ -121,6 +122,7 @@
         llamaCppStatus = event.data.status
       }
       if (event.type === 'status:llamacpp-setup') llamaCppSetupStatus = event.data ?? ''
+      if (event.type === 'checkout:progress') checkoutProgress = event.data ?? ''
       if (event.type === 'status:install') installStatus = event.data ?? ''
       if (event.type === 'packages:changed') {
         localInstalled = !!event.data?.['open-webui']
@@ -158,12 +160,12 @@
     bind:this={content}
     bind:canRefresh
     {serverUrl}
-    {connecting}
+    connecting={connecting || !!checkoutProgress}
     {launchError}
     {localInstalled}
     {installPhase}
     {installError}
-    {installStatus}
+    installStatus={checkoutProgress || installStatus}
     {toastVisible}
     onStartInstall={startInstall}
     onOpenWebUI={() => openWebUI()}
