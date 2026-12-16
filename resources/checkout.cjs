@@ -1,6 +1,6 @@
 // Run inside Desktop's managed PTY. Never take ownership of already running services.
 const { spawn } = require('node:child_process')
-const { readFileSync } = require('node:fs')
+const { readFileSync, existsSync } = require('node:fs')
 const { join } = require('node:path')
 const { createConnection } = require('node:net')
 
@@ -36,6 +36,31 @@ function fail(err) {
   process.exit(1)
 }
 
+async function startTerminal() {
+  if (process.platform !== 'win32' || !process.env.LOCALAPPDATA ||
+      process.env.OPEN_WEBUI_AUTO_TERMINAL === '0') return
+  const python = join(process.env.LOCALAPPDATA, 'OpenWebUI-Fork', 'terminal', 'Scripts', 'python.exe')
+  if (!existsSync(python)) return
+  if (await listening(8000)) {
+    console.log('Port 8000 already in use; leaving the existing service alone')
+    return
+  }
+  // This is optional. A missing connection or a failed terminal must not close chat.
+  const child = spawn(python, ['-I', '-X', 'utf8', join(__dirname, 'terminal.py'), root], {
+    cwd: root, windowsHide: true, stdio: 'ignore'
+  })
+  children.add(child)
+  child.once('error', () => {
+    children.delete(child)
+    console.warn('Could not launch Open Terminal')
+  })
+  child.once('exit', code => {
+    children.delete(child)
+    console.log(code === 2 ? 'No unambiguous enabled local terminal connection' :
+      'Open Terminal stopped (exit code ' + code + ')')
+  })
+}
+
 async function main() {
   console.log('Using Open WebUI checkout:', root)
   if (await listening(8080)) {
@@ -59,6 +84,7 @@ async function main() {
       'dev', '--host', host, '--port', '5173', '--strictPort'], root,
       { WEBUI_BACKEND_URL: 'http://127.0.0.1:8080' })
   }
+  await startTerminal().catch(() => console.warn('Open Terminal startup failed'))
   // Keep this session alive even when both services were started externally.
   setInterval(() => {}, 60000)
 }

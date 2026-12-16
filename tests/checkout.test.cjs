@@ -48,3 +48,46 @@ for (const ports of [[], [8080], [5173], [8080, 5173]]) {
     }
   })
 }
+
+for (const mode of ['start', 'occupied', 'disabled', 'missing']) {
+  test('Windows terminal: ' + mode, async () => {
+    const calls = []
+    const env = { LOCALAPPDATA: 'local' }
+    if (mode === 'disabled') env.OPEN_WEBUI_AUTO_TERMINAL = '0'
+    const modules = {
+      'node:path': { join },
+      'node:fs': { existsSync: () => mode !== 'missing' },
+      'node:net': {
+        createConnection({ port }) {
+          const socket = new EventEmitter()
+          socket.destroy = () => {}
+          queueMicrotask(() => port !== 8000 || mode === 'occupied'
+            ? socket.emit('connect')
+            : socket.emit('error', { code: 'ECONNREFUSED' }))
+          return socket
+        }
+      },
+      'node:child_process': {
+        spawn(file, args, options) {
+          const child = new EventEmitter()
+          calls.push({ file, args, options, child })
+          return child
+        }
+      }
+    }
+    await new Promise((resolve, reject) => {
+      runInNewContext(readFileSync(join(__dirname, '../resources/checkout.cjs'), 'utf8'), {
+        require: id => modules[id], console, AbortSignal, setInterval: resolve,
+        __dirname: 'resources',
+        process: { argv: ['', '', 'project'], platform: 'win32', env, exit: () => reject(Error('failed')) },
+        fetch: async () => ({ ok: true, headers: { get: () => 'text/javascript' }, json: () => ({ version: '1' }) })
+      })
+    })
+    assert.equal(calls.length, mode === 'start' ? 1 : 0)
+    if (mode === 'start') {
+      assert.equal(calls[0].options.windowsHide, true)
+      assert.deepEqual([...calls[0].args], ['-I', '-X', 'utf8', join('resources', 'terminal.py'), 'project'])
+      calls[0].child.emit('exit', 1)
+    }
+  })
+}
