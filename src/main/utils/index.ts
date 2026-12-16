@@ -578,7 +578,17 @@ export const installPackages = async (
   return true
 }
 
+export const forkRoot = process.env.OPEN_WEBUI_CHECKOUT ||
+  (process.platform === 'win32' && !app.isPackaged ? path.resolve(app.getAppPath(), '../open-webui') : '')
+
+function forkVersion() {
+  const pkg = JSON.parse(fs.readFileSync(path.join(forkRoot, 'package.json'), 'utf8'))
+  if (pkg.name !== 'open-webui') throw new Error('Expected Open WebUI at ' + forkRoot)
+  return pkg.version
+}
+
 export const isPackageInstalled = (packageName: string): boolean => {
+  if (forkRoot && packageName === 'open-webui') return true
   const pythonPath = getPythonPath()
   if (!fs.existsSync(pythonPath)) return false
   try {
@@ -593,6 +603,7 @@ export const isPackageInstalled = (packageName: string): boolean => {
 }
 
 export const getPackageVersion = (packageName: string): string | null => {
+  if (forkRoot && packageName === 'open-webui') return forkVersion()
   const pythonPath = getPythonPath()
   if (!fs.existsSync(pythonPath)) return null
   try {
@@ -632,6 +643,22 @@ webuiService.subscribe((event) => {
 })
 
 export const startServer = (onStatus?: (status: string) => void) => webuiService.start(async (signal) => {
+  if (forkRoot) {
+    const url = 'http://127.0.0.1:5173'
+    const resources = app.isPackaged ? process.resourcesPath : app.getAppPath()
+    return {
+      file: path.join(process.env.ProgramFiles, 'nodejs', 'node.exe'),
+      args: [path.join(resources, 'resources', 'checkout.cjs'), forkRoot],
+      env: { ...process.env },
+      url,
+      ready: (signal) => waitForReady(async (probeSignal) => {
+        const response = await fetch(url + '/api/config', { signal: probeSignal, redirect: 'error' })
+        if (!response.ok) return false
+        const config = await response.json()
+        return config.status === true && config.version === forkVersion()
+      }, signal, 420000)
+    }
+  }
   await packageInstall
   signal.throwIfAborted()
   const config = await getConfig()

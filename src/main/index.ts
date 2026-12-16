@@ -27,6 +27,7 @@ import {
   getInstallDir,
   installPackage,
   installPython,
+  forkRoot,
   isPackageInstalled,
   isPythonInstalled,
   getPackageVersion,
@@ -802,11 +803,12 @@ if (!gotTheLock) {
     })
 
     ipcMain.handle('status:python', async () => {
-      return (await isPythonInstalled()) && (await isUvInstalled())
+      return !!forkRoot || (await isPythonInstalled()) && (await isUvInstalled())
     })
 
     // Package
     ipcMain.handle('install:package', async () => {
+      if (forkRoot) throw new Error('Update the open-webui checkout with Git instead.')
       try {
         CONFIG = await getConfig()
         const owuiVersion = CONFIG?.localServer?.version || undefined
@@ -985,6 +987,7 @@ if (!gotTheLock) {
 
     ipcMain.handle('package:version', (_event, packageName: string) => getPackageVersion(packageName))
     ipcMain.handle('package:uninstall', async (_event, packageName: string) => {
+      if (forkRoot) return false
       const result = uninstallPackage(packageName)
       // Notify renderer of install state change
       sendToRenderer('packages:changed', {
